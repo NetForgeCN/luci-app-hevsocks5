@@ -310,3 +310,15 @@ msgstr ""
 msgid "Upstream supports a pid-file that makes the process daemonize itself. This package never generates it under procd, because detaching would break process supervision. Displayed here for completeness only."
 msgstr ""
 
+
+msgid "The server did not answer within %d seconds."
+msgstr ""
+
+msgid "The service status did not arrive within %d seconds."
+msgstr ""
+
+msgid "The configuration contains invalid values."
+msgstr ""
+
+msgid "Applying the configuration failed (ubus status %d)."
+msgstr ""

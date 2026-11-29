@@ -68,6 +68,21 @@ check_sh \
 
 check_js htdocs/luci-static/resources/view/hevsocks5.js
 
+# Behavioural check: runs the real view file against a copy of LuCI's poll
+# implementation. Static greps below cannot tell whether the status label
+# actually leaves "Collecting data...", which is exactly what broke.
+if command -v node >/dev/null 2>&1; then
+	if node scripts/view-check.js; then
+		echo "ok   node scripts/view-check.js"
+	else
+		echo "FAIL node scripts/view-check.js" >&2
+		fail=1
+	fi
+else
+	echo "SKIP view behaviour check: node not found" >&2
+	missing=1
+fi
+
 check_json \
 	root/usr/share/luci/menu.d/luci-app-hevsocks5.json \
 	root/usr/share/rpcd/acl.d/luci-app-hevsocks5.json \
@@ -83,6 +98,26 @@ if ! grep -q "set_default listen_address '127.0.0.1'" root/etc/uci-defaults/luci
 fi
 if ! grep -q "allow-no-auth is only permitted on a loopback" root/usr/bin/hevsocks5-ctl; then
 	echo "hevsocks5-ctl must reject no-auth on a routable listen address" >&2
+	fail=1
+fi
+
+# The status label used to stay on "Collecting data..." forever: poll.add()
+# invokes its callback once synchronously, before the map is attached, and the
+# callback unregistered itself upon seeing no section in the document.
+if ! grep -q 'poll.add(statusPoll, POLL_INTERVAL)' htdocs/luci-static/resources/view/hevsocks5.js; then
+	echo "the status poll must be registered with an explicit interval" >&2
+	fail=1
+fi
+if ! grep -q 'section.isConnected' htdocs/luci-static/resources/view/hevsocks5.js; then
+	echo "the status poll must only unregister after its section was mounted" >&2
+	fail=1
+fi
+
+# Save & Apply must render the YAML and restart the service on its own: the
+# ucitrack trigger table is only built at boot, so a package installed on a
+# running system otherwise needs a reboot for a changed listen to take effect.
+if ! grep -q "callCtl('apply', \[\], ACTION_TIMEOUT)" htdocs/luci-static/resources/view/hevsocks5.js; then
+	echo "Save & Apply must regenerate the YAML and restart the service" >&2
 	fail=1
 fi
 

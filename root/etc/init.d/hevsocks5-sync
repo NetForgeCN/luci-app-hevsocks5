@@ -8,7 +8,10 @@ START=99
 start() {
 	local enabled
 
-	/usr/bin/hevsocks5-ctl generate || return 1
+	/usr/bin/hevsocks5-ctl generate || {
+		logger -t hevsocks5-sync 'config generation failed' 2>/dev/null || :
+		return 1
+	}
 
 	# A missing option means "disabled"; a failing uci read must not be
 	# mistaken for "enabled" and silently start an open proxy.
@@ -16,6 +19,11 @@ start() {
 
 	case "$enabled" in
 		1|true|yes|on)
+			# One line per reload path (boot and config change) makes it
+			# possible to tell "the YAML was regenerated" apart from "nothing
+			# ran", which is the difference between a working Save & Apply and
+			# one that appears to need a reboot.
+			logger -t hevsocks5-sync 'config regenerated, restarting hev-socks5-server' 2>/dev/null || :
 			/etc/init.d/hev-socks5-server enable >/dev/null 2>&1 || {
 				logger -t hevsocks5-sync 'failed to enable hev-socks5-server' 2>/dev/null || :
 				return 1

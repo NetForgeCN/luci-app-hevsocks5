@@ -310,3 +310,15 @@ msgstr "PID 文件（OpenWrt 下忽略）"
 msgid "Upstream supports a pid-file that makes the process daemonize itself. This package never generates it under procd, because detaching would break process supervision. Displayed here for completeness only."
 msgstr "上游支持 pid-file，会使进程自行后台化。本包在 procd 下从不生成它，因为脱壳会破坏进程监管；此处仅作完整展示。"
 
+
+msgid "The server did not answer within %d seconds."
+msgstr "服务器在 %d 秒内没有响应。"
+
+msgid "The service status did not arrive within %d seconds."
+msgstr "服务状态在 %d 秒内没有返回。"
+
+msgid "The configuration contains invalid values."
+msgstr "配置中存在无效取值。"
+
+msgid "Applying the configuration failed (ubus status %d)."
+msgstr "应用配置失败（ubus 状态 %d）。"

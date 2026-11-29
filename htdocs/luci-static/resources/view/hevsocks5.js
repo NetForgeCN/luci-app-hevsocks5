@@ -10,6 +10,18 @@
 var CONF = 'hev-socks5-server';
 var CTL = '/usr/bin/hevsocks5-ctl';
 
+// Poll interval for the status label, in seconds.
+var POLL_INTERVAL = 5;
+
+// A status query must never be allowed to hang forever: the poll entry stays
+// marked busy until its promise settles, so one lost reply would freeze the
+// label on "Collecting data..." for the lifetime of the page.
+var STATUS_TIMEOUT = 8000;
+
+// Regenerating the YAML and restarting the service legitimately takes a few
+// seconds, but a wedged init script must fail visibly instead of spinning.
+var ACTION_TIMEOUT = 30000;
+
 var callServiceList = rpc.declare({
 	object: 'service',
 	method: 'list',
@@ -17,12 +29,36 @@ var callServiceList = rpc.declare({
 	expect: { '': {} }
 });
 
-function callCtl(cmd, args) {
-	return fs.exec(CTL, [ cmd ].concat(args || [])).then(function(res) {
+// Resolve/reject a promise after a deadline. The underlying request keeps
+// running; only its result is ignored, which is what a poll timeout means.
+function withTimeout(promise, ms, message) {
+	return new Promise(function(resolve, reject) {
+		var timer = window.setTimeout(function() {
+			reject(new Error(message));
+		}, ms);
+
+		Promise.resolve(promise).then(function(value) {
+			window.clearTimeout(timer);
+			resolve(value);
+		}, function(err) {
+			window.clearTimeout(timer);
+			reject(err);
+		});
+	});
+}
+
+function callCtl(cmd, args, timeout) {
+	var promise = fs.exec(CTL, [ cmd ].concat(args || [])).then(function(res) {
 		if (res && res.code !== 0)
 			throw new Error(res.stderr || _('Command failed: %s').format(cmd));
 		return res;
 	});
+
+	if (!timeout)
+		return promise;
+
+	return withTimeout(promise, timeout,
+		_('The server did not answer within %d seconds.').format(timeout / 1000));
 }
 
 function getStatus() {
@@ -47,7 +83,7 @@ function getStatus() {
 // generate the value from /dev/urandom; never fall back to Math.random for
 // authentication secrets.
 function randomString(len) {
-	return callCtl('rand', [ String(len) ]).then(function(res) {
+	return callCtl('rand', [ String(len) ], 10000).then(function(res) {
 		var value = String(res && res.stdout || '').trim();
 		if (value.length !== len || !/^[A-Za-z0-9]+$/.test(value))
 			throw new Error(_('Random generator returned an invalid value'));
@@ -178,8 +214,29 @@ function setButtonBusy(btn, busy) {
 	}
 }
 
+// Commit the staged UCI delta and let rpcd fire config.change. Rollback
+// protection is not requested: nothing on this page can cut connectivity, and
+// a rollback window would only add a confirmation round trip that can fail.
+function commitUci() {
+	if (typeof uci.callApply === 'function')
+		return Promise.resolve(uci.callApply(30, false)).then(function(rv) {
+			if (rv != 0)
+				throw new Error(_('Applying the configuration failed (ubus status %d).').format(rv));
+		});
+
+	// Older luci-base without the low-level callApply() binding.
+	return Promise.resolve(uci.apply(30));
+}
+
+// The result line of the last action. This is kept as a node reference instead
+// of looking it up by id: after a re-render the same id can still resolve to a
+// detached copy, and the message would then be written to a node that nobody
+// sees while the visible line stays untouched.
+var resultLine = null;
+
 function notify(text, type) {
-	var line = document.getElementById('hevsocks5-result');
+	var line = resultLine || document.getElementById('hevsocks5-result');
+
 	if (!line)
 		return;
 
@@ -195,77 +252,80 @@ return view.extend({
 		var status = m.section(form.TypedSection);
 		status.anonymous = true;
 		status.render = function() {
+			// Whether this section ever reached the document. poll.add() invokes
+			// its callback once immediately, while the map is still detached, so
+			// an unmounted section must not be read as "the view went away".
+			var mounted = false;
+			var unmountedPolls = 0;
+
+			var startBtn = null;
+			var stopBtn = null;
+
+			var label = E('span', { 'id': 'hevsocks5-status', 'aria-live': 'polite' },
+				_('Collecting data...'));
+
+			var line = E('p', { 'id': 'hevsocks5-result', 'class': 'alert-success', 'aria-live': 'polite' }, '');
+			resultLine = line;
+
+			function setLine(text, type) {
+				line.textContent = text;
+				line.className = (type === 'error') ? 'alert-danger' : 'alert-success';
+			}
+
 			function update(running) {
-				var label = document.getElementById('hevsocks5-status');
-				var start = document.getElementById('hevsocks5-start');
-				var stop = document.getElementById('hevsocks5-stop');
+				label.textContent = running ? _('Running') : _('Not running');
+				label.className = running ? 'alert-success' : 'alert-danger';
 
-				if (label) {
-					label.textContent = running ? _('Running') : _('Not running');
-					label.className = running ? 'alert-success' : 'alert-danger';
-				}
-
-				// 忙碌中的按钮由 setButtonBusy 控制，状态轮询不要覆盖它
-				if (start && start.dataset.hevsocks5Label == null)
-					start.disabled = !!running;
-				if (stop && stop.dataset.hevsocks5Label == null)
-					stop.disabled = !running;
+				// A button that is currently busy is owned by setButtonBusy();
+				// never re-enable it behind its back.
+				if (startBtn && startBtn.dataset.hevsocks5Label == null)
+					startBtn.disabled = !!running;
+				if (stopBtn && stopBtn.dataset.hevsocks5Label == null)
+					stopBtn.disabled = !running;
 			}
 
 			function statusUnavailable() {
-				var label = document.getElementById('hevsocks5-status');
-				if (label) {
-					label.textContent = _('Status unavailable');
-					label.className = 'alert-danger';
-				}
+				label.textContent = _('Status unavailable');
+				label.className = 'alert-danger';
 			}
 
-			function action(cmd, label, btn) {
+			function action(cmd, text, btn) {
 				setButtonBusy(btn, true);
-				notify(_('Working...'), 'ok');
+				setLine(_('Working...'), 'ok');
 
-				return callCtl(cmd).then(function(res) {
-					// A failed status refresh must not turn a successful action into a failure.
+				return callCtl(cmd, [], ACTION_TIMEOUT).then(function(res) {
+					// A failed status refresh must not turn a successful action
+					// into a failure.
 					return getStatus().then(update, function() {}).then(function() {
 						setButtonBusy(btn, false);
-						notify(_('%s succeeded').format(label), 'ok');
+						setLine(_('%s succeeded').format(text), 'ok');
 						return res;
 					});
 				}).catch(function(e) {
 					setButtonBusy(btn, false);
-					notify(_('%s failed').format(label), 'error');
+					setLine(_('%s failed').format(text), 'error');
 					showError(e);
 				});
 			}
 
-			// Keep a reference so the callback unregisters itself as soon as this
-			// view is replaced; otherwise polling keeps hitting ubus forever.
-			var statusPoll = function() {
-				if (!document.getElementById('hevsocks5-status-section')) {
-					poll.remove(statusPoll);
-					return Promise.resolve();
-				}
+			startBtn = E('button', {
+				'class': 'btn', 'id': 'hevsocks5-start', 'type': 'button',
+				'click': function(ev) { return action('start', _('Start'), ev.currentTarget); }
+			}, _('Start'));
 
-				return getStatus().then(update, statusUnavailable);
-			};
+			stopBtn = E('button', {
+				'class': 'btn', 'id': 'hevsocks5-stop', 'type': 'button',
+				'click': function(ev) { return action('stop', _('Stop'), ev.currentTarget); }
+			}, _('Stop'));
 
 			var section = E('div', { 'class': 'cbi-section', 'id': 'hevsocks5-status-section' }, [
 				E('h3', {}, _('Service status')),
-				E('p', {}, [
-					_('Status') + ': ',
-					E('span', { 'id': 'hevsocks5-status', 'aria-live': 'polite' }, _('Collecting data...'))
-				]),
-				E('p', { 'id': 'hevsocks5-result', 'class': 'alert-success', 'aria-live': 'polite' }, ''),
+				E('p', {}, [ _('Status') + ': ', label ]),
+				line,
 				E('div', { 'class': 'cbi-section-actions' }, [
-					E('button', {
-						'class': 'btn', 'id': 'hevsocks5-start', 'type': 'button',
-						'click': function(ev) { return action('start', _('Start'), ev.currentTarget); }
-					}, _('Start')),
+					startBtn,
 					' ',
-					E('button', {
-						'class': 'btn', 'id': 'hevsocks5-stop', 'type': 'button',
-						'click': function(ev) { return action('stop', _('Stop'), ev.currentTarget); }
-					}, _('Stop')),
+					stopBtn,
 					' ',
 					E('button', {
 						'class': 'btn', 'type': 'button',
@@ -279,14 +339,32 @@ return view.extend({
 				])
 			]);
 
-			// poll.add() returns false when another poll is already active;
-			// do not leave the status stuck on "Collecting data..." in that case.
-			if (!poll.add(statusPoll)) {
-				var label = section.querySelector('#hevsocks5-status');
-				if (label) {
-					label.textContent = _('Status unavailable');
-					label.className = 'alert-danger';
+			// Keep a reference so the callback unregisters itself once this view
+			// is replaced; otherwise polling keeps hitting ubus forever. Note
+			// that poll.add() runs the callback once synchronously, and that call
+			// happens before the map is attached - dropping the poll there (as
+			// this code used to) left the status frozen on "Collecting data..."
+			// for the whole page.
+			var statusPoll = function() {
+				if (!section.isConnected) {
+					if (mounted || ++unmountedPolls > 3)
+						poll.remove(statusPoll);
+
+					return Promise.resolve();
 				}
+
+				mounted = true;
+
+				return withTimeout(getStatus(), STATUS_TIMEOUT,
+						_('The service status did not arrive within %d seconds.').format(STATUS_TIMEOUT / 1000))
+					.then(update, statusUnavailable);
+			};
+
+			// poll.add() returns false when this exact callback is registered
+			// already; do not leave the status stuck on "Collecting data..." then.
+			if (!poll.add(statusPoll, POLL_INTERVAL)) {
+				label.textContent = _('Status unavailable');
+				label.className = 'alert-danger';
 			}
 
 			return section;
@@ -507,5 +585,36 @@ return view.extend({
 		o.readonly = true;
 
 		return m.render();
+	},
+
+	// The default implementation only commits UCI and starts LuCI's apply
+	// flow. That is not enough for this package: the running server reads
+	// /etc/hev-socks5-server/main.yml, which is rendered from the *committed*
+	// UCI values by hevsocks5-ctl.
+	//
+	// Relying on the config.change trigger instead is not reliable: ucitrack
+	// builds its trigger table once at boot (/etc/init.d/ucitrack, START=80),
+	// so on a system where this package was installed while running, a saved
+	// change is committed but never rendered nor applied - the new listen
+	// address only takes effect after a reboot.
+	//
+	// So: commit first (the renderer reads /etc/config, not the staged delta),
+	// then render and restart explicitly, then reload the page. Rollback
+	// protection is not requested: nothing on this page can cut connectivity.
+	handleSaveApply: function(ev, mode) {
+		return Promise.resolve(this.handleSave(ev)).then(function(results) {
+			// A form that failed validation resolves with false; committing and
+			// restarting the service in that case would apply a rejected value.
+			if (Array.isArray(results) && results.indexOf(false) !== -1)
+				return Promise.reject(new Error(_('The configuration contains invalid values.')));
+
+			return commitUci();
+		}).then(function() {
+			return callCtl('apply', [], ACTION_TIMEOUT);
+		}).then(function() {
+			window.location.reload();
+		}).catch(function(e) {
+			showError(e);
+		});
 	}
 });

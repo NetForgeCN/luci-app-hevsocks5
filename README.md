@@ -36,12 +36,19 @@ make package/luci-app-hevsocks5/compile V=s
 ## 工作原理
 
 ```text
-LuCI 页面 (UCI)  ->  ucitrack 触发 /etc/init.d/hevsocks5-sync
-                 ->  /usr/bin/hevsocks5-ctl generate
-                 ->  /etc/hev-socks5-server/main.yml (0600, 原子替换)
-                 ->  procd 监控 conffile 变化 / 显式 restart
-                 ->  /usr/bin/hev-socks5-server
+LuCI 保存并应用     ->  uci apply（提交 UCI）
+                   ->  /usr/bin/hevsocks5-ctl apply（页面显式调用）
+                   ->  /etc/init.d/hev-socks5-server restart
+uci / LuCI 之外的改动 ->  config.change 事件 -> ucitrack -> /etc/init.d/hevsocks5-sync reload
+                   ->  /usr/bin/hevsocks5-ctl generate
+                   ->  /etc/hev-socks5-server/main.yml (0600, 原子替换)
+                   ->  procd 监控 conffile 变化 / 显式 restart
+                   ->  /usr/bin/hev-socks5-server
 ```
+
+**为什么页面的「保存并应用」要自己调一次 `hevsocks5-ctl apply`**：ucitrack 的触发表由 `/etc/init.d/ucitrack` 在**开机时**一次性登记（START=80）。如果本包是在系统运行中才安装的，在下次重启之前 `config.change` 不会触发 `hevsocks5-sync`，于是改动只提交进了 UCI，YAML 不会重渲染、服务也不会重启——现象就是"改了监听保存并应用没反应，必须重启路由器"。页面现在提交后立即自己渲染并重启，重启不再是前置条件；命令行 `uci set` 的场景仍由 ucitrack 在开机后接管。
+
+状态区的「服务状态」每 5 秒查询一次 `service list`，单次查询 8 秒超时后显示「状态不可用」，下个周期自动重试——不会因为一次请求卡住而永久停在「正在收集数据…」。渲染/重启类操作 30 秒超时。排查时可用 `logread -e hevsocks5-sync` 看每次重载是否真的执行。
 
 安装的文件：
 
@@ -75,6 +82,15 @@ UCI 段为 `hev-socks5-server.config`。UCI 选项名使用下划线（rpcd 的 
 
 `pid_file` 仅作展示，生成 YAML 时会被忽略：上游在设置它后会调用 `daemon()` 自行脱壳，与 procd 监管冲突。
 `limit_nofile` 默认写 1000000，与上游 init 脚本向 procd 申请的值保持一致，否则程序启动时会把上限降回默认的 65535。
+
+## 自检
+
+```sh
+sh scripts/check.sh          # sh 语法、JS 语法、JSON、YAML、安全断言、页面行为
+node scripts/view-check.js   # 只跑页面行为检查（可加 --sabotage 复现旧 bug）
+```
+
+`scripts/view-check.js` 用 LuCI 的 `poll` 实现驱动真实页面代码，断言「状态标签会离开正在收集数据」「单次查询卡住后仍能恢复」「保存并应用会渲染 YAML 并重启服务」。加 `--sabotage` 会还原修复前的判断，用来确认这些断言确实会失败。
 
 ## 安全提醒
 
