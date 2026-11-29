@@ -1,47 +1,91 @@
 #!/bin/sh /etc/rc.common
-# Regenerate hev-socks5-server YAML whenever UCI config changes.
+# Keep /etc/hev-socks5-server/main.yml in sync with the UCI configuration.
 # This init script has a unique name so it never conflicts with the
 # upstream package's /etc/init.d/hev-socks5-server.
 
-START=99
+# Render the YAML before the server itself starts (START=99): the generated
+# file is what its procd instance reads at startup, so at boot there is no
+# reason to start the server twice.
+START=98
 
-start() {
+CONF='hev-socks5-server'
+CTL='/usr/bin/hevsocks5-ctl'
+SERVER_INIT='/etc/init.d/hev-socks5-server'
+
+log() {
+	logger -t hevsocks5-sync "$*" 2>/dev/null || :
+}
+
+is_enabled() {
 	local enabled
-
-	/usr/bin/hevsocks5-ctl generate || {
-		logger -t hevsocks5-sync 'config generation failed' 2>/dev/null || :
-		return 1
-	}
 
 	# A missing option means "disabled"; a failing uci read must not be
 	# mistaken for "enabled" and silently start an open proxy.
-	enabled="$(uci -q get hev-socks5-server.config.enabled 2>/dev/null)" || enabled=0
+	enabled="$(uci -q get "$CONF.config.enabled" 2>/dev/null)" || enabled=0
 
 	case "$enabled" in
-		1|true|yes|on)
-			# One line per reload path (boot and config change) makes it
-			# possible to tell "the YAML was regenerated" apart from "nothing
-			# ran", which is the difference between a working Save & Apply and
-			# one that appears to need a reboot.
-			logger -t hevsocks5-sync 'config regenerated, restarting hev-socks5-server' 2>/dev/null || :
-			/etc/init.d/hev-socks5-server enable >/dev/null 2>&1 || {
-				logger -t hevsocks5-sync 'failed to enable hev-socks5-server' 2>/dev/null || :
-				return 1
-			}
-			/etc/init.d/hev-socks5-server restart || {
-				logger -t hevsocks5-sync 'failed to restart hev-socks5-server' 2>/dev/null || :
-				return 1
-			}
-			;;
-		*)
-			/etc/init.d/hev-socks5-server disable >/dev/null 2>&1 || :
-			/etc/init.d/hev-socks5-server stop >/dev/null 2>&1 || :
-			;;
+		1|true|yes|on) return 0 ;;
+		*) return 1 ;;
 	esac
+}
+
+start() {
+	"$CTL" generate || {
+		log 'config generation failed'
+		return 1
+	}
+
+	if is_enabled; then
+		# One line per run makes it possible to tell "the YAML was
+		# regenerated" apart from "nothing ran", which is the difference
+		# between a working boot and one that silently keeps an old file.
+		log 'config regenerated'
+		"$SERVER_INIT" enable >/dev/null 2>&1 || {
+			log 'failed to enable hev-socks5-server'
+			return 1
+		}
+		# Normally hev-socks5-server starts at START=99, after this script,
+		# and picks up the file written above. It is already running when the
+		# rc.d ordering was never refreshed - an upgrade keeps the old links
+		# because default_postinst() skips `enable` in that case - so restart
+		# it here to make the new YAML take effect without waiting a reboot.
+		if pidof hev-socks5-server >/dev/null 2>&1; then
+			log 'server already running, restarting for the new config'
+			"$SERVER_INIT" restart || {
+				log 'failed to restart hev-socks5-server'
+				return 1
+			}
+		fi
+	else
+		"$SERVER_INIT" disable >/dev/null 2>&1 || :
+		"$SERVER_INIT" stop >/dev/null 2>&1 || :
+		log 'service disabled, stopped'
+	fi
 
 	return 0
 }
 
 reload() {
-	start
+	"$CTL" generate || {
+		log 'config generation failed'
+		return 1
+	}
+
+	if is_enabled; then
+		log 'config regenerated, restarting hev-socks5-server'
+		"$SERVER_INIT" enable >/dev/null 2>&1 || {
+			log 'failed to enable hev-socks5-server'
+			return 1
+		}
+		"$SERVER_INIT" restart || {
+			log 'failed to restart hev-socks5-server'
+			return 1
+		}
+	else
+		"$SERVER_INIT" disable >/dev/null 2>&1 || :
+		"$SERVER_INIT" stop >/dev/null 2>&1 || :
+		log 'service disabled, stopped'
+	fi
+
+	return 0
 }

@@ -14,16 +14,27 @@ LuCI 控制页面，用于管理 OpenWrt 上的 [hev-socks5-server](https://gith
 - 每个操作按钮都有忙碌态和结果提示（成功/失败），避免点击后没有任何可见反馈
 - 高级页：以标签页形式展开上游全部 YAML 配置项，每项都有作用说明、默认值和填写示例
 - 生成脚本做原子替换（`tmp` + `mv`），避免 procd 在写入中途读到半个 YAML
-- 不覆盖上游的 `/etc/init.d/hev-socks5-server`，不会与 opkg 文件冲突
+- 不覆盖上游的 `/etc/init.d/hev-socks5-server`，不会与包管理器的文件清单冲突
 
 ## 安装
+
+OpenWrt 25.12 起包管理器换成了 apk：
+
+```sh
+apk update
+apk add luci-app-hevsocks5 luci-i18n-hevsocks5-zh-cn
+```
+
+23.05 / 24.10 仍是 opkg：
 
 ```sh
 opkg update
 opkg install luci-app-hevsocks5 luci-i18n-hevsocks5-zh-cn
 ```
 
-依赖：`hev-socks5-server`（OpenWrt 23.05+ 社区源 `net/hev-socks5-server`）、`luci-base`。
+依赖：`hev-socks5-server`（社区 `packages` 源的 `net/hev-socks5-server`，25.12.6 对应上游 2.13.1）、`luci-base`。
+
+升级提示：apk 会把 `/etc/init.d/*` 当受保护文件，新脚本只落到 `*.apk-new`。本包的 postinst 会自动合并并重建 `S98` 链接，因此直接 `apk add` 升级即可；装完不必重启路由器。
 
 从源码编译：把本仓库放到 `package/` 或 `feeds/luci/applications/` 下，然后：
 
@@ -36,17 +47,21 @@ make package/luci-app-hevsocks5/compile V=s
 ## 工作原理
 
 ```text
-LuCI 保存并应用     ->  uci apply（提交 UCI）
+LuCI「保存并应用」   ->  uci apply（提交 UCI）
                    ->  /usr/bin/hevsocks5-ctl apply（页面显式调用）
-                   ->  /etc/init.d/hev-socks5-server restart
-uci / LuCI 之外的改动 ->  config.change 事件 -> ucitrack -> /etc/init.d/hevsocks5-sync reload
                    ->  /usr/bin/hevsocks5-ctl generate
-                   ->  /etc/hev-socks5-server/main.yml (0600, 原子替换)
-                   ->  procd 监控 conffile 变化 / 显式 restart
+                   ->  /etc/hev-socks5-server/main.yml（0600，原子替换）
+                   ->  /etc/init.d/hev-socks5-server restart
+
+命令行改 UCI       ->  uci commit hev-socks5-server
+                   ->  /etc/init.d/hevsocks5-sync reload（需手动执行一次）
+
+开机               ->  /etc/init.d/hevsocks5-sync（START=98）generate
+                   ->  /etc/init.d/hev-socks5-server（START=99）读取新 YAML 启动
                    ->  /usr/bin/hev-socks5-server
 ```
 
-**为什么页面的「保存并应用」要自己调一次 `hevsocks5-ctl apply`**：ucitrack 的触发表由 `/etc/init.d/ucitrack` 在**开机时**一次性登记（START=80）。如果本包是在系统运行中才安装的，在下次重启之前 `config.change` 不会触发 `hevsocks5-sync`，于是改动只提交进了 UCI，YAML 不会重渲染、服务也不会重启——现象就是"改了监听保存并应用没反应，必须重启路由器"。页面现在提交后立即自己渲染并重启，重启不再是前置条件；命令行 `uci set` 的场景仍由 ucitrack 在开机后接管。
+**为什么页面的「保存并应用」要自己调一次 `hevsocks5-ctl apply`**：无论新旧版本，`config.change` 都不会重新渲染 YAML——procd 只知道自己的服务实例的触发器，而上游 `hev-socks5-server` 的 reload 只是重启进程、读取**已存在**的 `main.yml`。旧版 OpenWrt 靠 `/etc/init.d/ucitrack` 把 UCI 变更接到 `hevsocks5-sync` 上，但 **25.12 已经彻底删掉了 ucitrack**（base-files 里既没有 `/etc/init.d/ucitrack` 也没有 `/usr/share/ucitrack`），所以页面必须自己提交后立即渲染并重启，否则现象就是"改了监听保存并应用没反应，必须重启路由器"。命令行改配置时同理：`uci commit hev-socks5-server && /etc/init.d/hevsocks5-sync reload`。
 
 状态区的「服务状态」每 5 秒查询一次 `service list`，单次查询 8 秒超时后显示「状态不可用」，下个周期自动重试——不会因为一次请求卡住而永久停在「正在收集数据…」。渲染/重启类操作 30 秒超时。排查时可用 `logread -e hevsocks5-sync` 看每次重载是否真的执行。
 
@@ -55,11 +70,10 @@ uci / LuCI 之外的改动 ->  config.change 事件 -> ucitrack -> /etc/init.d/h
 | 路径 | 作用 |
 |---|---|
 | `/usr/bin/hevsocks5-ctl` | UCI → YAML 渲染器、服务控制及 `rand` 随机值生成入口 |
-| `/etc/init.d/hevsocks5-sync` | UCI 改动时的同步钩子 |
+| `/etc/init.d/hevsocks5-sync` | 开机（START=98）渲染 YAML；`reload` 供命令行改配置后手动调用 |
 | `/etc/uci-defaults/luci-hevsocks5` | 首次安装写入默认值与随机凭据 |
 | `/usr/share/luci/menu.d/luci-app-hevsocks5.json` | 菜单项 |
 | `/usr/share/rpcd/acl.d/luci-app-hevsocks5.json` | 权限 |
-| `/usr/share/ucitrack/luci-app-hevsocks5.json` | UCI 变更触发关系 |
 | `/www/luci-static/resources/view/hevsocks5.js` | 页面 |
 
 ## 配置项对应关系
@@ -88,9 +102,40 @@ UCI 段为 `hev-socks5-server.config`。UCI 选项名使用下划线（rpcd 的 
 ```sh
 sh scripts/check.sh          # sh 语法、JS 语法、JSON、YAML、安全断言、页面行为
 node scripts/view-check.js   # 只跑页面行为检查（可加 --sabotage 复现旧 bug）
+
+# 拿目标版本 LuCI 的真实前端跑整页（需要 jsdom）
+npm install --prefix /tmp/luci-check jsdom
+LUCI_RES=/path/to/openwrt/feeds/luci/modules/luci-base/htdocs/luci-static/resources \
+NODE_PATH=/tmp/luci-check/node_modules node scripts/luci-client-check.mjs
 ```
 
 `scripts/view-check.js` 用 LuCI 的 `poll` 实现驱动真实页面代码，断言「状态标签会离开正在收集数据」「单次查询卡住后仍能恢复」「保存并应用会渲染 YAML 并重启服务」。加 `--sabotage` 会还原修复前的判断，用来确认这些断言确实会失败。
+
+`scripts/luci-client-check.mjs` 更进一步：把目标版本的 `luci.js`、`form.js`、`uci.js`、`ui.js`、`rpc.js`、`fs.js` 原样加载进 jsdom，只伪造 ubus 传输层，然后走 `View.__init__()` 的真实渲染与页脚流程，验证 26 条断言（选项渲染、凭据按钮、状态轮询、保存并应用的提交/渲染/重启顺序、非法输入被拦下）。`scripts/check.sh` 在设置了 `LUCI_RES` 且装了 jsdom 时会自动跑它。
+
+## OpenWrt 25.12 兼容性
+
+本包最初是按 OpenWrt main 分支写的，25.12 换成了 apk 包管理器、LuCI 前端也重写过一轮。下表是逐项实测结论（真实 25.12.6 rootfs + 真实 luci-base 前端跑整页 + 真实 SOCKS5 握手/转发）：
+
+| 功能 | 25.12 结论 |
+|---|---|
+| apk 打包、依赖、i18n 子包 | 正常；`apk add` 即可，`luci-i18n-hevsocks5-zh-cn` 由 luci.mk 生成 |
+| 页面渲染（4 页签 19 项、默认值、`datatype`/`validate`、只读项） | 正常；`form.NamedSection` / `taboption()` / `render(option_index, …)` 签名一致 |
+| 随机用户名 / 密码（服务端 `/dev/urandom`） | 正常；`fs.exec` + ACL `file exec` 有效 |
+| 状态轮询（5 s，单次 8 s 超时） | 正常；25.12 的 `poll.add()` 仍会在 `map.render()` 返回前同步执行一次，必须用 `section.isConnected` 判断而不是查 DOM |
+| 保存并应用 → 渲染 YAML → 重启 | 正常；**25.12 删除了 ucitrack**，没有别的机制会重渲染 `main.yml`，所以页面必须自己调用 `hevsocks5-ctl apply` |
+| 开机先渲染再启动（START=98） | 正常，避免"用旧 YAML 启动再被重启" |
+| 命令行 `uci commit` 后自动生效 | 不会（ucitrack 已移除），需 `/etc/init.d/hevsocks5-sync reload` |
+| 无 `od` / `base64` 的 busybox | 已修：首次安装的随机凭据改用 `tr -dc`，不再依赖 `od` |
+| `/etc/config/hev-socks5-server` 缺失 | 已修：uci 不能凭空建配置文件（一路 `Entry not found`），现在先建空文件再写默认值 |
+| 升级时 `/etc/init.d/*` 被 apk 保护成 `*.apk-new` | 已修：postinst 合并新脚本、删掉旧的 `S99` 链接并重建 `S98` |
+| YAML 键名与上游 2.13.1 的解析器 | 全部匹配（含 `read-write-timeout` 兼容项、`log-file: null`、`mark` 的十六/八进制） |
+
+已知但未改动的两点（非 25.12 引起，属功能边界）：
+
+- 不自动放行防火墙；`port` 与 UDP 端口/范围需要用户自己加规则，页面里有提示。
+- `listen_address` / `auth_file` / `bind_*` 只做非空与控制字符校验，写错地址时是上游程序启动失败后由 procd 反复重拉，页面本身不校验 IP 语法。
+
 
 ## 安全提醒
 

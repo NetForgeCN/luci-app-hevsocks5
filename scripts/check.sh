@@ -83,10 +83,24 @@ else
 	missing=1
 fi
 
+# Integration check: run the view against the real LuCI client of the target
+# release (needs LUCI_RES and jsdom). Exit code 2 from the script means
+# "skipped", not "failed", so a machine without jsdom cannot fake a pass.
+if [ -n "${LUCI_RES:-}" ] && command -v node >/dev/null 2>&1; then
+	node scripts/luci-client-check.mjs
+	rc=$?
+	case "$rc" in
+		0) echo "ok   node scripts/luci-client-check.mjs" ;;
+		2) echo "SKIP luci-client-check: jsdom or LUCI_RES missing" >&2; missing=1 ;;
+		*) echo "FAIL node scripts/luci-client-check.mjs" >&2; fail=1 ;;
+	esac
+else
+	echo "skip luci-client-check (export LUCI_RES=... to run it against a real LuCI tree)"
+fi
+
 check_json \
 	root/usr/share/luci/menu.d/luci-app-hevsocks5.json \
-	root/usr/share/rpcd/acl.d/luci-app-hevsocks5.json \
-	root/usr/share/ucitrack/luci-app-hevsocks5.json
+	root/usr/share/rpcd/acl.d/luci-app-hevsocks5.json
 
 check_yaml .github/workflows/ci.yml
 
@@ -113,11 +127,49 @@ if ! grep -q 'section.isConnected' htdocs/luci-static/resources/view/hevsocks5.j
 	fail=1
 fi
 
-# Save & Apply must render the YAML and restart the service on its own: the
-# ucitrack trigger table is only built at boot, so a package installed on a
-# running system otherwise needs a reboot for a changed listen to take effect.
+# Save & Apply must render the YAML and restart the service on its own: no
+# config.change trigger re-renders main.yml, so a saved change would otherwise
+# only take effect after a reboot.
 if ! grep -q "callCtl('apply', \[\], ACTION_TIMEOUT)" htdocs/luci-static/resources/view/hevsocks5.js; then
 	echo "Save & Apply must regenerate the YAML and restart the service" >&2
+	fail=1
+fi
+
+# ucitrack was removed from OpenWrt before 25.12 (no /etc/init.d/ucitrack and
+# no /usr/share/ucitrack in base-files), so shipping a table there would only
+# document a mechanism that no longer runs.
+if [ -e root/usr/share/ucitrack/luci-app-hevsocks5.json ]; then
+	echo "ucitrack is gone in 25.12; drop root/usr/share/ucitrack" >&2
+	fail=1
+fi
+
+# The sync hook has to render the YAML before hev-socks5-server starts
+# (upstream START=99), otherwise every boot starts the server with the old
+# file and immediately restarts it.
+if ! grep -q '^START=98' root/etc/init.d/hevsocks5-sync; then
+	echo "hevsocks5-sync must run before hev-socks5-server (START=98)" >&2
+	fail=1
+fi
+
+# Without the rc.common shebang the file is a plain shell script: /etc/init.d/x
+# start|enable|reload would do nothing and the boot link would run the script
+# with no action at all, so the YAML would never be regenerated.
+if [ "$(head -n 1 root/etc/init.d/hevsocks5-sync)" != "#!/bin/sh /etc/rc.common" ]; then
+	echo "hevsocks5-sync must start with the rc.common shebang" >&2
+	fail=1
+fi
+
+# apk keeps the old init script and installs the new one as .apk-new, so an
+# upgrade only takes effect through this postinst merge.
+if ! grep -q 'Package/luci-app-hevsocks5/postinst' Makefile; then
+	echo "the Makefile must carry a postinst that merges the .apk-new init script" >&2
+	fail=1
+fi
+
+# busybox 25.12 has no od/base64 applet, so a fallback built on `od` is dead
+# code on the very release this package targets.
+if grep -q 'od -An' root/etc/uci-defaults/luci-hevsocks5; then
+	echo "uci-defaults must not depend on the od applet (absent in 25.12 busybox)" >&2
 	fail=1
 fi
 

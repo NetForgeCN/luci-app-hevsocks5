@@ -20,7 +20,10 @@ var STATUS_TIMEOUT = 8000;
 
 // Regenerating the YAML and restarting the service legitimately takes a few
 // seconds, but a wedged init script must fail visibly instead of spinning.
-var ACTION_TIMEOUT = 30000;
+// Kept below luci-base's own RPC deadline (L.env.rpctimeout defaults to 20s),
+// otherwise the generic RPC abort would win and the specific message below
+// would never be shown.
+var ACTION_TIMEOUT = 15000;
 
 var callServiceList = rpc.declare({
 	object: 'service',
@@ -592,11 +595,13 @@ return view.extend({
 	// /etc/hev-socks5-server/main.yml, which is rendered from the *committed*
 	// UCI values by hevsocks5-ctl.
 	//
-	// Relying on the config.change trigger instead is not reliable: ucitrack
-	// builds its trigger table once at boot (/etc/init.d/ucitrack, START=80),
-	// so on a system where this package was installed while running, a saved
-	// change is committed but never rendered nor applied - the new listen
-	// address only takes effect after a reboot.
+	// Relying on a config.change trigger instead does not work: procd only
+	// knows the triggers of its own service instances, and the upstream
+	// hev-socks5-server init reloads the *existing* main.yml, it never
+	// re-renders it. Older OpenWrt releases had /etc/init.d/ucitrack to hook
+	// this up, but ucitrack no longer exists in 25.12 (no init script, no
+	// /usr/share/ucitrack in base-files), so nothing in the boot sequence
+	// turns a committed UCI change into a new YAML file.
 	//
 	// So: commit first (the renderer reads /etc/config, not the staged delta),
 	// then render and restart explicitly, then reload the page. Rollback

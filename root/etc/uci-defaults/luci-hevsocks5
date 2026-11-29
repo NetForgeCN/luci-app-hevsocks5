@@ -4,9 +4,21 @@
 # option exposed by the LuCI page.
 
 CONF='hev-socks5-server'
+CONFFILE="/etc/config/$CONF"
 RC=0
 
-uci -q get "$CONF.config" >/dev/null 2>&1 || uci set "$CONF.config=hev-socks5-server" || RC=1
+# The upstream package ships /etc/config/hev-socks5-server as a conffile, but
+# it can be missing (deleted by hand, or lost on an upgrade). uci refuses to
+# create a config file from scratch - every `uci set` then fails with
+# "Entry not found" - so the file has to exist before the defaults are written.
+if [ ! -e "$CONFFILE" ]; then
+	: > "$CONFFILE" || {
+		echo "luci-hevsocks5: cannot create $CONFFILE" >&2
+		exit 1
+	}
+fi
+
+uci -q get "$CONF.config" >/dev/null 2>&1 || uci set "$CONF.config=$CONF" || RC=1
 
 set_default() {
 	uci -q get "$CONF.config.$1" >/dev/null 2>&1 && return 0
@@ -56,13 +68,18 @@ set_default limit_nofile 1000000
 
 # Generate one random credential pair on first install. Without it the
 # server would start as an open proxy, which is never a safe default.
-# Use the same CSPRNG-backed helper as the LuCI page, with a byte-wise
-# fallback for systems where it is not available yet.
+# Use the same CSPRNG-backed helper as the LuCI page, with a fallback built
+# only from applets that a stock OpenWrt busybox really has: 25.12 ships no
+# hex-dump applet at all, so the old pipeline could never work there.
 gen_credential() {
-	local len="$1" value
+	local len="$1" value='' tries=0
 
 	value="$(/usr/bin/hevsocks5-ctl rand "$len" 2>/dev/null)" || value=''
-	[ "${#value}" -eq "$len" ] || value="$(head -c "$len" /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-"$len")"
+	while [ "${#value}" -lt "$len" ] && [ "$tries" -lt 20 ]; do
+		value="$value$(head -c $((len * 4)) /dev/urandom 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9')"
+		tries=$((tries + 1))
+	done
+	value="$(printf '%s' "$value" | cut -c1-"$len")"
 	[ "${#value}" -eq "$len" ] || return 1
 	printf '%s' "$value"
 }
