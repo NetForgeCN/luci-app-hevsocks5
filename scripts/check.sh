@@ -6,6 +6,7 @@ set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
 fail=0
+missing=0
 
 check_sh() {
 	for f do
@@ -19,7 +20,7 @@ check_sh() {
 }
 
 check_js() {
-	command -v node >/dev/null 2>&1 || { echo "FAIL node not found" >&2; fail=1; return 0; }
+	command -v node >/dev/null 2>&1 || { echo "SKIP node checks: node not found (install nodejs)" >&2; missing=1; return 0; }
 	for f do
 		if node --check "$f"; then
 			echo "ok   node --check $f"
@@ -31,7 +32,7 @@ check_js() {
 }
 
 check_json() {
-	command -v python3 >/dev/null 2>&1 || { echo "FAIL python3 not found" >&2; fail=1; return 0; }
+	command -v python3 >/dev/null 2>&1 || { echo "SKIP json checks: python3 not found" >&2; missing=1; return 0; }
 	for f do
 		if python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f"; then
 			echo "ok   python3 json $f"
@@ -43,9 +44,13 @@ check_json() {
 }
 
 check_yaml() {
-	command -v python3 >/dev/null 2>&1 || return 0
+	command -v python3 >/dev/null 2>&1 || { echo "SKIP yaml checks: python3 not found" >&2; missing=1; return 0; }
 	python3 -c 'import yaml' >/dev/null 2>&1 || { echo "skip YAML parse (PyYAML unavailable)"; return 0; }
 	for f do
+		if [ ! -f "$f" ]; then
+			echo "skip yaml $f (not present in this checkout)"
+			continue
+		fi
 		if python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))' "$f"; then
 			echo "ok   python3 yaml $f"
 		else
@@ -82,4 +87,10 @@ if ! grep -q "allow-no-auth is only permitted on a loopback" root/usr/bin/hevsoc
 fi
 
 [ "$fail" -eq 0 ] || { echo "static checks failed" >&2; exit 1; }
+# Distinct exit code so a missing optional tool is not mistaken for a pass or
+# for a broken assertion.
+if [ "$missing" -ne 0 ]; then
+	echo "static checks incomplete: some assertions were skipped (exit 2)" >&2
+	exit 2
+fi
 echo "all static checks passed"
