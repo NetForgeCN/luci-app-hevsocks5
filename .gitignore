@@ -1,3 +1,6 @@
 .DS_Store
 *.swp
 build/
+# jsdom harness: CI symlinks this to $RUNNER_TEMP, locally it points at any
+# node_modules that has jsdom. Never commit it.
+/node_modules/

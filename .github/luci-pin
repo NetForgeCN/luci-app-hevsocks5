@@ -1,0 +1,14 @@
+# The LuCI client that scripts/luci-client-check.mjs renders against in CI.
+#
+# Pinned to a commit instead of a branch: the harness must use the same
+# luci.js / form.js / cbi.js the firmware ships, and an unrelated upstream LuCI
+# commit must not turn this repository red on its own. Refresh it together with
+# the OpenWrt release this package targets (currently v25.12.6, branch
+# openwrt-25.12) -- the same commit is used by NetForgeCN/luci-app-oxidns and
+# NetForgeCN/luci-app-lucky, so all three packages are tested against one
+# client.
+LUCI_COMMIT=a3a5e96149f527eebdb40e7ef50d7f78ce27e2f2
+
+# Exact version, not a range: `npm install jsdom` floats to the next major, and
+# a jsdom major has already changed DOM behaviour under this harness once.
+JSDOM_VERSION=31.0.1

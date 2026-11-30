@@ -86,14 +86,36 @@ fi
 # Integration check: run the view against the real LuCI client of the target
 # release (needs LUCI_RES and jsdom). Exit code 2 from the script means
 # "skipped", not "failed", so a machine without jsdom cannot fake a pass.
+#
+# LUCI_REQUIRE=1 is what CI sets. There the harness is installed by the
+# workflow, so "no LuCI tree / no jsdom" can only mean the setup itself broke --
+# and a green build has to mean the DOM assertions actually ran. Locally the
+# variable stays unset, so a machine without the harness still passes.
 if [ -n "${LUCI_RES:-}" ] && command -v node >/dev/null 2>&1; then
-	node scripts/luci-client-check.mjs
-	rc=$?
+	# `node ...; rc=$?` would be dead code here: this script runs under `set -e`,
+	# so a non-zero exit aborts before the assignment and every skip would leave
+	# the suite with a bare exit code and no explanation. Capture it explicitly.
+	if node scripts/luci-client-check.mjs; then
+		rc=0
+	else
+		rc=$?
+	fi
 	case "$rc" in
 		0) echo "ok   node scripts/luci-client-check.mjs" ;;
-		2) echo "SKIP luci-client-check: jsdom or LUCI_RES missing" >&2; missing=1 ;;
+		2)
+			if [ "${LUCI_REQUIRE:-0}" = 1 ]; then
+				echo "FAIL luci-client-check: harness missing, but LUCI_REQUIRE=1" >&2
+				fail=1
+			else
+				echo "SKIP luci-client-check: jsdom or LUCI_RES missing" >&2
+				missing=1
+			fi
+			;;
 		*) echo "FAIL node scripts/luci-client-check.mjs" >&2; fail=1 ;;
 	esac
+elif [ "${LUCI_REQUIRE:-0}" = 1 ]; then
+	echo "FAIL luci-client-check: LUCI_RES unset or node missing, but LUCI_REQUIRE=1" >&2
+	fail=1
 else
 	echo "skip luci-client-check (export LUCI_RES=... to run it against a real LuCI tree)"
 fi

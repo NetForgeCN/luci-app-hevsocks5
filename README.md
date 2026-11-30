@@ -111,7 +111,9 @@ NODE_PATH=/tmp/luci-check/node_modules node scripts/luci-client-check.mjs
 
 `scripts/view-check.js` 用 LuCI 的 `poll` 实现驱动真实页面代码，断言「状态标签会离开正在收集数据」「单次查询卡住后仍能恢复」「保存并应用会渲染 YAML 并重启服务」。加 `--sabotage` 会还原修复前的判断，用来确认这些断言确实会失败。
 
-`scripts/luci-client-check.mjs` 更进一步：把目标版本的 `luci.js`、`form.js`、`uci.js`、`ui.js`、`rpc.js`、`fs.js` 原样加载进 jsdom，只伪造 ubus 传输层，然后走 `View.__init__()` 的真实渲染与页脚流程，验证 26 条断言（选项渲染、凭据按钮、状态轮询、保存并应用的提交/渲染/重启顺序、非法输入被拦下）。`scripts/check.sh` 在设置了 `LUCI_RES` 且装了 jsdom 时会自动跑它。
+`scripts/luci-client-check.mjs` 更进一步：把目标版本的 `luci.js`、`form.js`、`uci.js`、`ui.js`、`rpc.js`、`fs.js` 原样加载进 jsdom，只伪造 ubus 传输层，然后走 `View.__init__()` 的真实渲染与页脚流程，验证 38 条断言（选项渲染、凭据按钮、状态轮询、保存并应用的提交/渲染/重启顺序、非法输入被拦下）。`scripts/check.sh` 在设置了 `LUCI_RES` 且装了 jsdom 时会自动跑它。
+
+CI 也会跑这 38 条：`.github/workflows/ci.yml` 按 `.github/luci-pin` 里的 commit 浅取目标 LuCI 客户端、装同文件钉住版本的 jsdom，再以 `LUCI_REQUIRE=1` 调 `check.sh`。这个变量是给 CI 用的——本地没有 jsdom 时脚本 exit 2 表示"跳过"，而在 CI 里同样的情况会直接判失败，因为没有理由装不上；否则会出现"CI 绿灯但 DOM 断言一条没跑"。升级目标 OpenWrt 版本时改 `.github/luci-pin` 一处即可（三个 LuCI 包共用同一个 LuCI commit）。
 
 ## OpenWrt 25.12 兼容性
 

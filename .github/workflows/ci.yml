@@ -10,8 +10,48 @@ permissions:
 jobs:
   static-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+
+      # scripts/check.sh renders the page against the real LuCI client of the
+      # release we target, with only the ubus transport faked. That needs an
+      # actual LuCI tree plus jsdom; without them the check exits 2 ("skipped"),
+      # which is why this repository used to be green while none of the DOM
+      # assertions ran. The commit and the jsdom version live in
+      # .github/luci-pin, so bumping them is a one-line change.
+      - name: Fetch the LuCI client (pinned)
+        run: |
+          set -euo pipefail
+          . .github/luci-pin
+          git init --quiet "$RUNNER_TEMP/luci"
+          git -C "$RUNNER_TEMP/luci" remote add origin https://github.com/openwrt/luci
+          git -C "$RUNNER_TEMP/luci" fetch --quiet --depth 1 origin "$LUCI_COMMIT"
+          git -C "$RUNNER_TEMP/luci" checkout --quiet FETCH_HEAD
+          res="$RUNNER_TEMP/luci/modules/luci-base/htdocs/luci-static/resources"
+          test -f "$res/luci.js"
+          test -f "$res/form.js"
+          test -f "$res/cbi.js"
+          echo "LUCI_RES=$res" >> "$GITHUB_ENV"
+
+      - name: Install the jsdom harness (pinned)
+        run: |
+          set -euo pipefail
+          . .github/luci-pin
+          npm install --quiet --no-save --no-audit --no-fund \
+            --prefix "$RUNNER_TEMP/jsdom" "jsdom@$JSDOM_VERSION"
+          # ESM only resolves packages from an ancestor node_modules; NODE_PATH
+          # is ignored. The workflow mirrors the documented local setup.
+          ln -s "$RUNNER_TEMP/jsdom/node_modules" node_modules
+
+      # LUCI_REQUIRE=1 turns "harness missing" into a failure: the two steps
+      # above installed it, so exit 2 can only mean the setup broke. A green run
+      # therefore proves the DOM assertions executed instead of being skipped.
       - name: Run static checks
+        env:
+          LUCI_REQUIRE: '1'
         run: sh scripts/check.sh
