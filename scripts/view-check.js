@@ -271,8 +271,8 @@ class FormValue extends FormOption {
 	render() { return makeNode('input'); }
 }
 
-// LuCI's class helper allows extending an already derived class (PasswordValue
-// extends RandomValue), so extend() must be available on derived classes too.
+// RandomValue extends form.Value, and LuCI's class helper must keep extend()
+// available on the derived class so a view can chain another level onto it.
 function extendClass(Base, proto) {
 	function Derived() { FormOption.call(this); }
 	Derived.prototype = Object.create(Base.prototype);

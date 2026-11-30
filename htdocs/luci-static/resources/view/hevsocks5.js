@@ -125,57 +125,31 @@ var RandomValue = form.Value.extend({
 						'class': 'btn',
 						'type': 'button',
 						'title': _('Generate a random value'),
-					'click': function(ev) {
-						ev.preventDefault();
-						var trigger = ev.currentTarget;
-						setButtonBusy(trigger, true);
-						return randomString(self.randLen).then(function(value) {
-							input.value = value;
-							input.dispatchEvent(new Event('change', { bubbles: true }));
-							setButtonBusy(trigger, false);
-						}).catch(function(e) {
-							setButtonBusy(trigger, false);
-							notify(_('Operation failed'), 'error');
-							showError(e);
-						});
-					}
-				}, _('Generate'));
-
-					var field = node.querySelector('.cbi-value-field') || node;
-					field.appendChild(btn);
-				}
-
-				return node;
-			});
-	}
-});
-
-var PasswordValue = RandomValue.extend({
-	render: function(index, section_id, in_table) {
-		return renderedNode(RandomValue.prototype.render.call(this, index, section_id, in_table))
-			.then(function(node) {
-				if (!node || typeof node.querySelector !== 'function')
-					return node;
-
-				var input = node.querySelector('input');
-
-				if (input) {
-					input.type = 'password';
-
-					var btn = E('button', {
-						'class': 'btn',
-						'type': 'button',
-						'title': _('Show password'),
 						'click': function(ev) {
 							ev.preventDefault();
-							var visible = input.type === 'text';
-							input.type = visible ? 'password' : 'text';
-							btn.title = visible ? _('Show password') : _('Hide password');
+							var trigger = ev.currentTarget;
+							setButtonBusy(trigger, true);
+							return randomString(self.randLen).then(function(value) {
+								input.value = value;
+								input.dispatchEvent(new Event('change', { bubbles: true }));
+								setButtonBusy(trigger, false);
+							}).catch(function(e) {
+								setButtonBusy(trigger, false);
+								notify(_('Operation failed'), 'error');
+								showError(e);
+							});
 						}
-					}, '👁');
+					}, _('Generate'));
 
-					var field = node.querySelector('.cbi-value-field') || node;
-					field.appendChild(btn);
+					// form.Value renders a `password` option through ui.Textfield,
+					// which wraps the input and its reveal button in an
+					// inline-flex .control-group. Appending there keeps Generate
+					// on the same row, after the input; appending to the field
+					// cell would drop it below the box instead.
+					var host = node.querySelector('.control-group')
+						|| node.querySelector('.cbi-value-field')
+						|| node;
+					host.appendChild(btn);
 				}
 
 				return node;
@@ -397,8 +371,14 @@ return view.extend({
 		o.default = '';
 		o.rmempty = true;
 
-		o = s.taboption('basic', PasswordValue, 'password', _('Password'),
+		// `password = true` is what the stock LuCI password page (system/password)
+		// uses: form.Value then renders through ui.Textfield, which masks the
+		// input and puts its reveal button right after it inside .control-group.
+		// Reimplementing that in this view is how the emoji toggle ended up
+		// outside the box and out of step with the theme.
+		o = s.taboption('basic', RandomValue, 'password', _('Password'),
 			_('Up to 255 characters. Stored in plain text in UCI and in the generated YAML, so restrict file permissions accordingly.'));
+		o.password = true;
 		o.randLen = 24;
 		o.default = '';
 		o.rmempty = true;

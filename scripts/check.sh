@@ -101,6 +101,23 @@ fi
 check_json \
 	root/usr/share/luci/menu.d/luci-app-hevsocks5.json \
 	root/usr/share/rpcd/acl.d/luci-app-hevsocks5.json
+# The password option must use the stock LuCI widget. form.Value with
+# password = true renders ui.Textfield, which masks the input and places its
+# reveal button immediately after the box inside .control-group; a local
+# reimplementation is what previously put the toggle outside the field.
+VIEW=htdocs/luci-static/resources/view/hevsocks5.js
+if ! grep -q 'o\.password = true' "$VIEW"; then
+	echo "the password option must set o.password = true (LuCI password widget)" >&2
+	fail=1
+fi
+if grep -q 'Show password' "$VIEW"; then
+	echo "the view must not hand-roll its own password reveal control" >&2
+	fail=1
+fi
+if ! grep -q "node.querySelector('.control-group')" "$VIEW"; then
+	echo "the Generate button must join the password .control-group row" >&2
+	fail=1
+fi
 
 check_yaml .github/workflows/ci.yml
 

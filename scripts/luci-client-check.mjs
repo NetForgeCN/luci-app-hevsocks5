@@ -304,6 +304,37 @@ check('status reads Running', label === 'Running', JSON.stringify(label));
 for (const id of [ 'username', 'password', 'port', 'listen_address', 'udp_port', 'mark', 'log_level' ])
 	check(`option ${id} rendered`, !!document.querySelector(`[data-name="${id}"]`));
 
+// The password option must go through the stock LuCI widget: form.Value with
+// password = true renders ui.Textfield, which masks the input and puts its
+// reveal button immediately after it inside .control-group. Asserting the DOM
+// shape (not just "a button exists") is what keeps a hand-rolled toggle from
+// creeping back outside the box.
+const pwInput = document.querySelector('[data-name="password"] input');
+check('password input is masked', !!pwInput && pwInput.type === 'password', pwInput && pwInput.type);
+
+const pwGroup = pwInput && pwInput.closest('.control-group');
+check('password field uses the LuCI control-group', !!pwGroup);
+
+if (pwGroup) {
+	const kids = Array.from(pwGroup.children);
+	check('reveal button follows the password input',
+		kids[0] === pwInput && /\bcbi-button-neutral\b/.test(kids[1] && kids[1].className),
+		kids.map(n => n.tagName + '.' + n.className).join(' | '));
+	check('reveal button is labelled for assistive tech',
+		kids[1] && kids[1].getAttribute('aria-label') === 'Reveal/hide password',
+		kids[1] && kids[1].getAttribute('aria-label'));
+
+	if (kids[1]) {
+		kids[1].click();
+		check('reveal button unmasks the input', pwInput.type === 'text', pwInput.type);
+		kids[1].click();
+		check('reveal button masks the input again', pwInput.type === 'password', pwInput.type);
+	}
+
+	check('generate button shares the password row', /Generate/.test(pwGroup.textContent || ''),
+		pwGroup.textContent);
+}
+
 const input = document.querySelector('[data-name="username"] input');
 check('option value loaded from uci', input && input.value === 'user', input && input.value);
 
