@@ -114,6 +114,13 @@ if grep -q 'Show password' "$VIEW"; then
 	echo "the view must not hand-roll its own password reveal control" >&2
 	fail=1
 fi
+# The reveal button is LuCI's, so its strings come from luci-base. Keeping
+# translations for the removed control only makes the catalogues drift.
+if grep -q -e 'Show password' -e 'Hide password' \
+	po/templates/hevsocks5.pot po/zh_Hans/hevsocks5.po; then
+	echo "drop the leftover Show/Hide password msgids: the reveal button is LuCI's" >&2
+	fail=1
+fi
 if ! grep -q "node.querySelector('.control-group')" "$VIEW"; then
 	echo "the Generate button must join the password .control-group row" >&2
 	fail=1
