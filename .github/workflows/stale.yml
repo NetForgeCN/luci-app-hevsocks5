@@ -1,0 +1,31 @@
+# Automatically mark and close inactive issues and pull requests
+name: Stale issues and PRs
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: stale
+  cancel-in-progress: false
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          days-before-stale: 60
+          days-before-close: 14
+          stale-issue-label: stale
+          stale-pr-label: stale
+          exempt-issue-labels: pinned,security,help wanted,good first issue
+          exempt-pr-labels: pinned,security
+          stale-issue-message: "此 Issue 已 60 天无活动，将在 14 天后自动关闭；如有需要请留言或移除 stale 标签。"
+          stale-pr-message: "此 PR 已 60 天无活动，将在 14 天后自动关闭；如有需要请留言或移除 stale 标签。"
+          operations-per-run: 30
