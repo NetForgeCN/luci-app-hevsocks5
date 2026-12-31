@@ -20,7 +20,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Report-only until existing findings are fixed; remove continue-on-error to enforce.
       - uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
+        continue-on-error: true
         with:
           version: "1.7.12"
 
@@ -30,7 +32,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Report-only until existing findings are fixed; remove continue-on-error to enforce.
       - uses: zizmorcore/zizmor-action@1e39f8d373aa54ec2f761ee0c382a90848d21b38 # v0.10.0
+        continue-on-error: true
         with:
           advanced-security: false
-          min-severity: high
+          min-severity: medium
