@@ -205,6 +205,29 @@ if [ "$(head -n 1 root/etc/init.d/hevsocks5-sync)" != "#!/bin/sh /etc/rc.common"
 	fail=1
 fi
 
+# mark must be normalised to a canonical decimal integer before rendering:
+# upstream parses main.mark with strtoul(..., 0), so leaving a quoted octal
+# string in the YAML would make the effective value depend on that parser.
+if ! grep -q 'mark_dec="$(parse_mark "$mark")"' root/usr/bin/hevsocks5-ctl; then
+	echo "hevsocks5-ctl must normalise mark with parse_mark" >&2
+	fail=1
+fi
+if ! grep -q 'echo "  mark: $mark_dec"' root/usr/bin/hevsocks5-ctl; then
+	echo "generated YAML must carry the canonical decimal mark" >&2
+	fail=1
+fi
+
+# A disabled service must not rewrite main.yml at boot (mtime bump / clobbered
+# manual edits): start() has to gate generate on is_enabled, exactly once.
+sync_start="$(sed -n '/^start() {/,/^}/p' root/etc/init.d/hevsocks5-sync)"
+if ! printf '%s\n' "$sync_start" | awk '
+	/is_enabled/ { enabled = NR }
+	/"\$CTL" generate/ { generate++; at = NR }
+	END { exit !(enabled && generate == 1 && enabled < at) }'; then
+	echo "hevsocks5-sync start() must check is_enabled before generating YAML" >&2
+	fail=1
+fi
+
 # apk keeps the old init script and installs the new one as .apk-new, so an
 # upgrade only takes effect through this postinst merge.
 if ! grep -q 'Package/luci-app-hevsocks5/postinst' Makefile; then

@@ -479,14 +479,29 @@ return view.extend({
 		o.value('ipv6', _('IPv6'));
 
 		o = s.taboption('route', form.Value, 'mark', _('Socket mark'),
-			_('SO_MARK applied to outbound sessions. Accepts decimal, hexadecimal (0x1a) or octal (01) notation. Can be used with iptables connlimit or policy routing. A MARK column in the authentication file overrides this value for that user.'));
+			_('SO_MARK applied to outbound sessions. Accepts decimal, hexadecimal (0x1a) or octal (leading 0, e.g. 017 = 15) notation. Can be used with iptables connlimit or policy routing. A MARK column in the authentication file overrides this value for that user.'));
 		o.default = '0';
 		o.placeholder = '0x1a';
 		o.validate = function(section_id, value) {
-			if (value === '' || /^(0[xX][0-9A-Fa-f]+|[0-9]+)$/.test(value))
+			if (value === '')
 				return true;
 
-			return _('Use decimal, 0x hexadecimal or octal notation');
+			// Match hevsocks5-ctl: leading 0 is octal, no ambiguous 08/09,
+			// and the value must fit the 32-bit SO_MARK field.
+			var n;
+			if (/^0[xX][0-9A-Fa-f]+$/.test(value))
+				n = parseInt(value.slice(2), 16);
+			else if (/^0[0-7]+$/.test(value))
+				n = parseInt(value.slice(1), 8);
+			else if (/^(0|[1-9][0-9]*)$/.test(value))
+				n = Number(value);
+			else
+				return _('Use decimal, 0x hexadecimal or leading-zero octal notation (max 4294967295)');
+
+			if (!isFinite(n) || n < 0 || n > 0xffffffff)
+				return _('Use decimal, 0x hexadecimal or leading-zero octal notation (max 4294967295)');
+
+			return true;
 		};
 		o.rmempty = false;
 

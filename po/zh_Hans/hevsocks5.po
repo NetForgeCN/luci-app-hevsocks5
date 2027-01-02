@@ -208,11 +208,11 @@ msgstr "IPv6"
 msgid "Socket mark"
 msgstr "套接字标记"
 
-msgid "SO_MARK applied to outbound sessions. Accepts decimal, hexadecimal (0x1a) or octal (01) notation. Can be used with iptables connlimit or policy routing. A MARK column in the authentication file overrides this value for that user."
-msgstr "应用到出站会话的 SO_MARK。支持十进制、十六进制（0x1a）或八进制（01）。可配合 iptables connlimit 或策略路由；认证文件中的 MARK 列会覆盖此值。"
+msgid "SO_MARK applied to outbound sessions. Accepts decimal, hexadecimal (0x1a) or octal (leading 0, e.g. 017 = 15) notation. Can be used with iptables connlimit or policy routing. A MARK column in the authentication file overrides this value for that user."
+msgstr "应用到出站会话的 SO_MARK。支持十进制、十六进制（0x1a）或八进制（前导 0，例如 017 = 15）。可配合 iptables connlimit 或策略路由；认证文件中的 MARK 列会覆盖此值。"
 
-msgid "Use decimal, 0x hexadecimal or octal notation"
-msgstr "请填写十进制、0x 开头的十六进制或八进制数值"
+msgid "Use decimal, 0x hexadecimal or leading-zero octal notation (max 4294967295)"
+msgstr "请填写十进制、0x 开头的十六进制或前导 0 的八进制数值（最大 4294967295）"
 
 msgid "Authentication file"
 msgstr "认证文件"

@@ -56,9 +56,10 @@ LuCI「保存并应用」   ->  uci apply（提交 UCI）
 命令行改 UCI       ->  uci commit hev-socks5-server
                    ->  /etc/init.d/hevsocks5-sync reload（需手动执行一次）
 
-开机               ->  /etc/init.d/hevsocks5-sync（START=98）generate
+开机（启用时）      ->  /etc/init.d/hevsocks5-sync（START=98）generate
                    ->  /etc/init.d/hev-socks5-server（START=99）读取新 YAML 启动
                    ->  /usr/bin/hev-socks5-server
+（禁用时）          ->  仅停止服务，不重渲染 YAML，保留手工编辑和 mtime
 ```
 
 **为什么页面的「保存并应用」要自己调一次 `hevsocks5-ctl apply`**：无论新旧版本，`config.change` 都不会重新渲染 YAML——procd 只知道自己的服务实例的触发器，而上游 `hev-socks5-server` 的 reload 只是重启进程、读取**已存在**的 `main.yml`。旧版 OpenWrt 靠 `/etc/init.d/ucitrack` 把 UCI 变更接到 `hevsocks5-sync` 上，但 **25.12 已经彻底删掉了 ucitrack**（base-files 里既没有 `/etc/init.d/ucitrack` 也没有 `/usr/share/ucitrack`），所以页面必须自己提交后立即渲染并重启，否则现象就是"改了监听保存并应用没反应，必须重启路由器"。命令行改配置时同理：`uci commit hev-socks5-server && /etc/init.d/hevsocks5-sync reload`。
@@ -96,6 +97,7 @@ UCI 段为 `hev-socks5-server.config`。UCI 选项名使用下划线（rpcd 的 
 
 `pid_file` 仅作展示，生成 YAML 时会被忽略：上游在设置它后会调用 `daemon()` 自行脱壳，与 procd 监管冲突。
 `limit_nofile` 默认写 1000000，与上游 init 脚本向 procd 申请的值保持一致，否则程序启动时会把上限降回默认的 65535。
+`mark` 支持十进制、`0x` 十六进制和前导 0 的八进制写法（与上游 `strtoul(..., 0)` 一致，例如 `017` = 15）；渲染器会换算成十进制整数写入 YAML，因此 `08`、`09` 这类会被上游静默截成 0 的歧义值，以及超出 32 位无符号范围的值，都会被直接拒绝。
 
 ## 自检
 
@@ -131,7 +133,7 @@ CI 也会跑这 38 条：`.github/workflows/ci.yml` 按 `.github/luci-pin` 里�
 | 无 `od` / `base64` 的 busybox | 已修：首次安装的随机凭据改用 `tr -dc`，不再依赖 `od` |
 | `/etc/config/hev-socks5-server` 缺失 | 已修：uci 不能凭空建配置文件（一路 `Entry not found`），现在先建空文件再写默认值 |
 | 升级时 `/etc/init.d/*` 被 apk 保护成 `*.apk-new` | 已修：postinst 合并新脚本、删掉旧的 `S99` 链接并重建 `S98` |
-| YAML 键名与上游 2.13.1 的解析器 | 全部匹配（含 `read-write-timeout` 兼容项、`log-file: null`、`mark` 的十六/八进制） |
+| YAML 键名与上游 2.13.1 的解析器 | 全部匹配（含 `read-write-timeout` 兼容项、`log-file: null`）；`mark` 支持十进制 / `0x` 十六进制 / 前导 0 八进制，渲染时归一化为十进制整数（如 `017` → `15`），不再依赖上游 `strtoul(base=0)` 行为 |
 
 已知但未改动的两点（非 25.12 引起，属功能边界）：
 

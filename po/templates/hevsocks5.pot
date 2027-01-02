@@ -208,10 +208,10 @@ msgstr ""
 msgid "Socket mark"
 msgstr ""
 
-msgid "SO_MARK applied to outbound sessions. Accepts decimal, hexadecimal (0x1a) or octal (01) notation. Can be used with iptables connlimit or policy routing. A MARK column in the authentication file overrides this value for that user."
+msgid "SO_MARK applied to outbound sessions. Accepts decimal, hexadecimal (0x1a) or octal (leading 0, e.g. 017 = 15) notation. Can be used with iptables connlimit or policy routing. A MARK column in the authentication file overrides this value for that user."
 msgstr ""
 
-msgid "Use decimal, 0x hexadecimal or octal notation"
+msgid "Use decimal, 0x hexadecimal or leading-zero octal notation (max 4294967295)"
 msgstr ""
 
 msgid "Authentication file"

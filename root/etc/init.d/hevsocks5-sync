@@ -30,62 +30,67 @@ is_enabled() {
 }
 
 start() {
+	# A disabled service must not rewrite main.yml on every boot: that would
+	# bump its mtime and clobber hand-edited config. Only render when enabled,
+	# but still make sure no stale server instance is left running.
+	if ! is_enabled; then
+		"$SERVER_INIT" disable >/dev/null 2>&1 || :
+		"$SERVER_INIT" stop >/dev/null 2>&1 || :
+		log 'service disabled, stopped; YAML left untouched'
+		return 0
+	fi
+
 	"$CTL" generate || {
 		log 'config generation failed'
 		return 1
 	}
 
-	if is_enabled; then
-		# One line per run makes it possible to tell "the YAML was
-		# regenerated" apart from "nothing ran", which is the difference
-		# between a working boot and one that silently keeps an old file.
-		log 'config regenerated'
-		"$SERVER_INIT" enable >/dev/null 2>&1 || {
-			log 'failed to enable hev-socks5-server'
+	# One line per run makes it possible to tell "the YAML was
+	# regenerated" apart from "nothing ran", which is the difference
+	# between a working boot and one that silently keeps an old file.
+	log 'config regenerated'
+	"$SERVER_INIT" enable >/dev/null 2>&1 || {
+		log 'failed to enable hev-socks5-server'
+		return 1
+	}
+	# Normally hev-socks5-server starts at START=99, after this script,
+	# and picks up the file written above. It is already running when the
+	# rc.d ordering was never refreshed - an upgrade keeps the old links
+	# because default_postinst() skips `enable` in that case - so restart
+	# it here to make the new YAML take effect without waiting a reboot.
+	if pidof hev-socks5-server >/dev/null 2>&1; then
+		log 'server already running, restarting for the new config'
+		"$SERVER_INIT" restart || {
+			log 'failed to restart hev-socks5-server'
 			return 1
 		}
-		# Normally hev-socks5-server starts at START=99, after this script,
-		# and picks up the file written above. It is already running when the
-		# rc.d ordering was never refreshed - an upgrade keeps the old links
-		# because default_postinst() skips `enable` in that case - so restart
-		# it here to make the new YAML take effect without waiting a reboot.
-		if pidof hev-socks5-server >/dev/null 2>&1; then
-			log 'server already running, restarting for the new config'
-			"$SERVER_INIT" restart || {
-				log 'failed to restart hev-socks5-server'
-				return 1
-			}
-		fi
-	else
-		"$SERVER_INIT" disable >/dev/null 2>&1 || :
-		"$SERVER_INIT" stop >/dev/null 2>&1 || :
-		log 'service disabled, stopped'
 	fi
 
 	return 0
 }
 
 reload() {
+	if ! is_enabled; then
+		"$SERVER_INIT" disable >/dev/null 2>&1 || :
+		"$SERVER_INIT" stop >/dev/null 2>&1 || :
+		log 'service disabled, stopped; YAML left untouched'
+		return 0
+	fi
+
 	"$CTL" generate || {
 		log 'config generation failed'
 		return 1
 	}
 
-	if is_enabled; then
-		log 'config regenerated, restarting hev-socks5-server'
-		"$SERVER_INIT" enable >/dev/null 2>&1 || {
-			log 'failed to enable hev-socks5-server'
-			return 1
-		}
-		"$SERVER_INIT" restart || {
-			log 'failed to restart hev-socks5-server'
-			return 1
-		}
-	else
-		"$SERVER_INIT" disable >/dev/null 2>&1 || :
-		"$SERVER_INIT" stop >/dev/null 2>&1 || :
-		log 'service disabled, stopped'
-	fi
+	log 'config regenerated, restarting hev-socks5-server'
+	"$SERVER_INIT" enable >/dev/null 2>&1 || {
+		log 'failed to enable hev-socks5-server'
+		return 1
+	}
+	"$SERVER_INIT" restart || {
+		log 'failed to restart hev-socks5-server'
+		return 1
+	}
 
 	return 0
 }

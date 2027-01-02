@@ -89,6 +89,130 @@ yaml_str() {
 	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
 }
 
+strip_zeros() {
+	local s="$1"
+	while :; do
+		case "$s" in
+			0*) s="${s#0}" ;;
+			*) break ;;
+		esac
+	done
+	printf '%s' "${s:-0}"
+}
+
+hex_value() {
+	case "$1" in
+		0|1|2|3|4|5|6|7|8|9) printf '%s' "$1" ;;
+		a|A) printf '10' ;;
+		b|B) printf '11' ;;
+		c|C) printf '12' ;;
+		d|D) printf '13' ;;
+		e|E) printf '14' ;;
+		f|F) printf '15' ;;
+		*) return 1 ;;
+	esac
+}
+
+# decimal_string * base (8 or 16), digit by digit from the least significant
+# end. Every intermediate stays below 160, so 32-bit POSIX shells (busybox
+# ash / dash) never overflow their arithmetic even for 0xffffffff.
+mul_small_decimal() {
+	local cur="$1" base="$2" carry=0 out='' digit
+	while [ -n "$cur" ]; do
+		digit="${cur#${cur%?}}"
+		cur="${cur%?}"
+		carry=$(( digit * base + carry ))
+		out="$(( carry % 10 ))$out"
+		carry=$(( carry / 10 ))
+	done
+	while [ "$carry" -gt 0 ]; do
+		out="$(( carry % 10 ))$out"
+		carry=$(( carry / 10 ))
+	done
+	printf '%s' "$(strip_zeros "${out:-0}")"
+}
+
+# decimal_string + n (0..15), from the least significant end.
+add_small_decimal() {
+	local cur="$1" carry="$2" out='' digit sum
+	while [ -n "$cur" ]; do
+		digit="${cur#${cur%?}}"
+		cur="${cur%?}"
+		sum=$(( digit + carry ))
+		out="$(( sum % 10 ))$out"
+		carry=$(( sum / 10 ))
+	done
+	while [ "$carry" -gt 0 ]; do
+		out="$(( carry % 10 ))$out"
+		carry=$(( carry / 10 ))
+	done
+	printf '%s' "$(strip_zeros "${out:-0}")"
+}
+
+# True when the canonical decimal string fits an unsigned 32-bit SO_MARK.
+u32_le() {
+	local v="$1" max='4294967295' rest d m
+	case "${#v}" in
+		0|1|2|3|4|5|6|7|8|9) return 0 ;;
+		10) ;;
+		*) return 1 ;;
+	esac
+	while [ -n "$v" ]; do
+		rest="${v#?}"; d="${v%"$rest"}"
+		rest="${max#?}"; m="${max%"$rest"}"
+		[ "$d" -le "$m" ] || return 1
+		[ "$d" -ge "$m" ] || return 0
+		v="${v#?}"
+		max="${max#?}"
+	done
+	return 0
+}
+
+# Convert decimal, 0x hexadecimal or leading-zero octal to a canonical decimal
+# integer. Upstream parses main.mark with strtoul(..., 0), so emitting a plain
+# decimal removes that dependency (and any YAML quoting ambiguity) while
+# preserving the documented octal meaning: '017' becomes 15, not 17, and
+# ambiguous forms like '08' that strtoul(base=0) would truncate to 0 are
+# rejected here instead.
+parse_mark() {
+	local raw="$1" base=10 s='' dec='0' d val rest
+	case "$raw" in
+		0[xX]*)
+			base=16
+			s="${raw#0[xX]}"
+			case "$s" in ''|*[!0-9A-Fa-f]*) return 1 ;; esac
+			s="$(strip_zeros "$s")"
+			;;
+		0*)
+			base=8
+			s="${raw#0}"
+			if [ -z "$s" ]; then
+				printf '0'
+				return 0
+			fi
+			case "$s" in *[!0-7]*) return 1 ;; esac
+			s="$(strip_zeros "$s")"
+			;;
+		*)
+			case "$raw" in ''|*[!0-9]*) return 1 ;; esac
+			u32_le "$raw" || return 1
+			printf '%s' "$raw"
+			return 0
+			;;
+	esac
+	while [ -n "$s" ]; do
+		rest="${s#?}"; d="${s%"$rest"}"; s="$rest"
+		if [ "$base" -eq 16 ]; then
+			val="$(hex_value "$d")" || return 1
+		else
+			val="$d"
+		fi
+		dec="$(add_small_decimal "$(mul_small_decimal "$dec" "$base")" "$val")"
+	done
+	u32_le "$dec" || return 1
+	printf '%s' "$dec"
+}
+
 # Generate an alphanumeric credential from the kernel CSPRNG. The browser
 # Web Crypto API can be unavailable or mocked in some WebViews, so the LuCI
 # page asks the server to generate random values instead.
@@ -117,7 +241,7 @@ generate() {
 	local workers port listen_address udp_port udp_listen_address
 	local udp_public_address_v4 udp_public_address_v6 listen_ipv6_only
 	local bind_address bind_address_v4 bind_address_v6 bind_interface
-	local domain_address_type mark tcp_fastopen
+	local domain_address_type mark mark_dec tcp_fastopen
 	local auth_file username password allow_no_auth
 	local task_stack_size udp_recv_buffer_size udp_copy_buffer_nums
 	local connect_timeout tcp_rw_timeout udp_rw_timeout legacy_rw_timeout
@@ -171,7 +295,7 @@ generate() {
 	if [ -n "$udp_port" ]; then
 		valid_udp_port "$udp_port" || die 'udp-port must be a port (1-65535) or a range like 10000-20000'
 	fi
-	printf '%s' "$mark" | grep -Eq '^(0[xX][0-9A-Fa-f]+|[0-9]+)$' || die 'mark must be decimal, hex (0x..) or octal (0..)'
+	mark_dec="$(parse_mark "$mark")" || die 'mark must be decimal, hex (0x..) or octal (0..), and fit in 32 bits'
 	case "$domain_address_type" in
 		unspec|ipv4|ipv6) ;;
 		*) die 'domain-address-type must be unspec, ipv4 or ipv6' ;;
@@ -244,7 +368,7 @@ generate() {
 		[ -n "$bind_address_v6" ] && echo "  bind-address-v6: $(yaml_str "$bind_address_v6")"
 		[ -n "$bind_interface" ] && echo "  bind-interface: $(yaml_str "$bind_interface")"
 		echo "  domain-address-type: $(yaml_str "$domain_address_type")"
-		echo "  mark: $(yaml_str "$mark")"
+		echo "  mark: $mark_dec"
 		if is_true "$tcp_fastopen"; then echo '  tcp-fastopen: true'; else echo '  tcp-fastopen: false'; fi
 
 		if [ -n "$auth_file" ]; then
